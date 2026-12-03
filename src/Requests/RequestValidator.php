@@ -47,14 +47,22 @@ class RequestValidator extends FormRequest
                 'nullable',
                 'string',
                 function ($attribute, $value, $fail) {
-                    if ($this->routeIs('fm.directoryExists') || $this->is('*/directoryExists')) {
+                    if (
+                        $this->routeIs('fm.directoryExists') ||
+                        $this->routeIs('fm.directory-exists') ||
+                        $this->routeIs('fm.presigned-upload-url') ||
+                        $this->is('*/directoryExists') ||
+                        $this->is('*/directory-exists') ||
+                        $this->is('*/presigned-upload-url')
+                    ) {
                         return;
                     }
                     if (
                         $value !== null &&
                         $value !== '' &&
                         $value !== '/' &&
-                        !Storage::disk($this->input('disk'))->exists($value)
+                        !Storage::disk($this->input('disk'))->exists($value) &&
+                        !Storage::disk($this->input('disk'))->directoryExists($value)
                     ) {
                         return $fail('pathNotFound');
                     }

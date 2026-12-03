@@ -4,7 +4,6 @@ namespace Min\FileManager;
 
 use Illuminate\Contracts\Container\BindingResolutionException;
 use Illuminate\Http\Response;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -49,40 +48,60 @@ class FileManager
         if (!config()->has('file-manager')) {
             return [
                 'status' => 'danger',
-                'msg' => 'noConfig',
+                'msg'    => 'noConfig',
             ];
         }
 
-        $config = [
-            'acl' => $this->configRepository->getAcl(),
-            'leftDisk' => $this->configRepository->getLeftDisk(),
-            'rightDisk' => $this->configRepository->getRightDisk(),
-            'leftPath' => $this->configRepository->getLeftPath(),
-            'rightPath' => $this->configRepository->getRightPath(),
-            'windowsConfig' => $this->configRepository->getWindowsConfig(),
-            'hiddenFiles' => $this->configRepository->getHiddenFiles(),
-        ];
+        $acl = $this->configRepository->getAcl();
+        $aclHideFromFm = $this->configRepository->getAclHideFromFM();
+        $hiddenFiles = $this->configRepository->getHiddenFiles();
+        $windowsConfig = $this->configRepository->getWindowsConfig();
+        $leftDisk = $this->configRepository->getLeftDisk();
+        $rightDisk = $this->configRepository->getRightDisk();
+        $leftPath = $this->configRepository->getLeftPath();
+        $rightPath = $this->configRepository->getRightPath();
+        $allowFileTypes = $this->configRepository->getAllowFileTypes() ?? [];
+        $maxUploadKb = $this->configRepository->getMaxUploadFileSize();
+        $lang = app()->getLocale();
 
-        // disk list
+        $disksMap = [];
+        $disksList = [];
+        $configuredDisks = config('filesystems.disks', []);
         foreach ($this->configRepository->getDiskList() as $disk) {
-            if (array_key_exists($disk, config('filesystems.disks'))) {
-                $config['disks'][$disk] = Arr::only(
-                    config('filesystems.disks')[$disk],
-                    ['driver']
-                );
+            if (array_key_exists($disk, $configuredDisks)) {
+                $driver = $configuredDisks[$disk]['driver'] ?? 'local';
+                $disksMap[$disk] = ['driver' => $driver];
+                $disksList[] = ['name' => $disk, 'driver' => $driver];
             }
         }
 
-        // get language
-        $config['lang'] = app()->getLocale();
+        $baseConfig = [
+            'acl'                     => $acl,
+            'acl_hide_from_fm'        => $aclHideFromFm,
+            'hiddenFiles'             => $hiddenFiles,
+            'hidden_files'            => $hiddenFiles,
+            'windowsConfig'           => $windowsConfig,
+            'windows_config'          => $windowsConfig,
+            'leftDisk'                => $leftDisk,
+            'left_disk'               => $leftDisk,
+            'rightDisk'               => $rightDisk,
+            'right_disk'              => $rightDisk,
+            'leftPath'                => $leftPath,
+            'left_path'               => $leftPath,
+            'rightPath'               => $rightPath,
+            'right_path'              => $rightPath,
+            'allow_file_types'        => $allowFileTypes,
+            'max_upload_file_size_kb' => $maxUploadKb,
+            'lang'                    => $lang,
+        ];
 
         return [
-            'status' => 'success',
-            'msg' => null,
+            'status'  => 'success',
+            'msg'     => null,
+            'data'    => array_merge($baseConfig, ['disks' => $disksList]),
             'results' => [
-                'config' => $config,
+                'config' => array_merge($baseConfig, ['disks' => $disksMap]),
             ],
-
         ];
     }
 
@@ -97,19 +116,25 @@ class FileManager
      */
     public function content($disk, $path): array
     {
+        $cleanPath = trim((string) ($path ?? ''), '/');
         $content = $this->getContent($disk, $path);
         foreach ($content['files'] as $file) {
             $file['disk'] = $disk;
             $this->SaveToDB($file);
         }
         return [
-            'status' => 'success',
-            'msg' => null,
+            'status'  => 'success',
+            'msg'     => null,
+            'data'    => [
+                'disk'        => $disk,
+                'path'        => $cleanPath,
+                'directories' => $content['directories'],
+                'files'       => $content['files'],
+            ],
             'results' => [
                 'directories' => $content['directories'],
-                'files' => $content['files'],
+                'files'       => $content['files'],
             ],
-
         ];
     }
 
@@ -124,15 +149,20 @@ class FileManager
      */
     public function tree($disk, $path): array
     {
+        $cleanPath = trim((string) ($path ?? ''), '/');
         $directories = $this->getDirectoriesTree($disk, $path);
 
         return [
-            'status' => 'success',
-            'msg' => null,
+            'status'  => 'success',
+            'msg'     => null,
+            'data'    => [
+                'disk'        => $disk,
+                'path'        => $cleanPath,
+                'directories' => $directories,
+            ],
             'results' => [
                 'directories' => $directories,
             ],
-
         ];
     }
 
@@ -149,16 +179,36 @@ class FileManager
     public function upload($disk, $path, $files, $overwrite): array
     {
         $fileNotUploaded = false;
+        $skippedCount = 0;
         $fileInfo = [];
-        $path = $path ?? '';
+        $uploadedResults = [];
+        $path = trim((string) ($path ?? ''), '/');
         $files = is_array($files) ? $files : ($files ? [$files] : []);
 
         foreach ($files as $file) {
             $originalName = $file->getClientOriginalName();
-            $targetCheckPath = $this->newPath($path, $originalName);
+            $ext = $file->getClientOriginalExtension();
+            $name = $originalName;
+
+            if ($this->configRepository->getSlugifyNames()) {
+                $stem = pathinfo($originalName, PATHINFO_FILENAME);
+                $slug = Str::slug($stem) ?: 'file';
+                $name = $ext !== '' ? $slug.'.'.$ext : $slug;
+            }
+
+            $targetCheckPath = $this->newPath($path, $name);
 
             // skip or overwrite files
             if (!$overwrite && Storage::disk($disk)->exists($targetCheckPath)) {
+                $skippedCount++;
+                $uploadedResults[] = [
+                    'name'      => $name,
+                    'path'      => $targetCheckPath,
+                    'size'      => 0,
+                    'extension' => $ext !== '' ? strtolower($ext) : null,
+                    'skipped'   => true,
+                    'reason'    => 'already_exists',
+                ];
                 continue;
             }
             // check file size
@@ -174,24 +224,15 @@ class FileManager
             if (
                 $this->configRepository->getAllowFileTypes()
                 && !in_array(
-                    $file->getClientOriginalExtension(),
-                    $this->configRepository->getAllowFileTypes()
+                    strtolower($ext),
+                    array_map('strtolower', $this->configRepository->getAllowFileTypes()),
+                    true
                 )
             ) {
                 $fileNotUploaded = true;
                 continue;
             }
 
-            $name = $originalName;
-            if ($this->configRepository->getSlugifyNames()) {
-                $name = Str::slug(
-                    Str::replace(
-                        '.' . $file->getClientOriginalExtension(),
-                        '',
-                        $name
-                    )
-                ) . '.' . $file->getClientOriginalExtension();
-            }
             // overwrite or save file
             $pathUpload = Storage::disk($disk)->putFileAs(
                 $path,
@@ -202,22 +243,32 @@ class FileManager
             $properties['disk'] = $disk;
             $this->SaveToDB($properties);
             $fileInfo[] = $properties;
-        }
-
-        if ($fileNotUploaded) {
-            return [
-                'status' => 'warning',
-                'msg' => 'notAllUploaded',
+            $uploadedResults[] = [
+                'name'      => $properties['basename'] ?? $name,
+                'path'      => $properties['path'] ?? $pathUpload,
+                'size'      => $properties['size'] ?? 0,
+                'extension' => !empty($properties['extension']) ? $properties['extension'] : null,
+                'skipped'   => false,
+                'reason'    => null,
             ];
         }
 
+        $isPartial = $fileNotUploaded || $skippedCount > 0;
+
         return [
-            'status' => 'success',
-            'msg' => 'uploaded',
+            'status'  => $isPartial ? 'warning' : 'success',
+            'code'    => $isPartial ? 'partial_upload_skipped' : 'files_uploaded',
+            'msg'     => $isPartial ? 'notAllUploaded' : 'uploaded',
+            'data'    => [
+                'disk'          => $disk,
+                'path'          => $path,
+                'uploaded'      => $uploadedResults,
+                'files'         => $fileInfo,
+                'skipped_count' => $skippedCount,
+            ],
             'results' => [
                 'files' => $fileInfo,
             ],
-
         ];
     }
 
@@ -232,43 +283,62 @@ class FileManager
     public function delete($disk, $items): array
     {
         $deletedItems = [];
+        $items = is_array($items) ? $items : [];
 
         foreach ($items as $item) {
-            if (!Storage::disk($disk)->exists($item['path'])) {
+            $itemPath = $item['path'] ?? '';
+            $itemType = strtolower((string) ($item['type'] ?? $item['entry_type'] ?? 'file'));
+            if ($itemPath === '') {
                 continue;
+            }
+
+            $storage = Storage::disk($disk);
+            if ($itemType === 'dir') {
+                if (!$storage->directoryExists($itemPath) && !$storage->exists($itemPath)) {
+                    continue;
+                }
+                $storage->deleteDirectory($itemPath);
+                try {
+                    FileSystem::where('disk', $disk)
+                        ->where(function ($q) use ($itemPath) {
+                            $q->where('path', $itemPath)
+                                ->orWhere('path', 'like', $itemPath.'/%');
+                        })
+                        ->delete();
+                } catch (\Throwable $e) {
+                    // ignore DB cleanup error
+                }
             } else {
-                if ($item['type'] === 'dir') {
-                    Storage::disk($disk)->deleteDirectory($item['path']);
-                    try {
-                        FileSystem::where('disk', $disk)
-                            ->where(function ($q) use ($item) {
-                                $q->where('path', $item['path'])
-                                    ->orWhere('path', 'like', $item['path'] . '/%');
-                            })
-                            ->delete();
-                    } catch (\Throwable $e) {
-                        // ignore DB cleanup error
-                    }
-                } else {
-                    Storage::disk($disk)->delete($item['path']);
-                    try {
-                        FileSystem::where('disk', $disk)
-                            ->where('path', $item['path'])
-                            ->delete();
-                    } catch (\Throwable $e) {
-                        // ignore DB cleanup error
-                    }
+                if (!$storage->exists($itemPath)) {
+                    continue;
+                }
+                $storage->delete($itemPath);
+                try {
+                    FileSystem::where('disk', $disk)
+                        ->where('path', $itemPath)
+                        ->delete();
+                } catch (\Throwable $e) {
+                    // ignore DB cleanup error
                 }
             }
 
-            $deletedItems[] = $item;
+            $deletedItems[] = [
+                'path'       => $itemPath,
+                'type'       => $itemType,
+                'entry_type' => $itemType,
+            ];
         }
 
         event(new Deleted($disk, $deletedItems));
 
         return [
             'status' => 'success',
-            'msg' => 'deleted',
+            'code'   => 'deleted',
+            'msg'    => 'deleted',
+            'data'   => [
+                'disk'    => $disk,
+                'deleted' => $deletedItems,
+            ],
         ];
     }
 
@@ -278,20 +348,25 @@ class FileManager
      * @param $disk
      * @param $path
      * @param $clipboard
+     * @param bool $overwrite
      *
      * @return array
      */
-    public function paste($disk, $path, $clipboard): array
+    public function paste($disk, $path, $clipboard, bool $overwrite = true): array
     {
         // compare disk names
-        if ($disk !== $clipboard['disk']) {
-
-            if (!$this->checkDisk($clipboard['disk'])) {
-                return $this->notFoundMessage();
+        if ($disk !== ($clipboard['disk'] ?? null)) {
+            if (!$this->checkDisk($clipboard['disk'] ?? '')) {
+                return array_merge($this->notFoundMessage(), [
+                    'status'      => 'error',
+                    'code'        => 'disk_not_found',
+                    'message'     => 'Source disk not found.',
+                    'http_status' => 404,
+                ]);
             }
         }
 
-        $transferService = TransferFactory::build($disk, $path, $clipboard);
+        $transferService = TransferFactory::build($disk, $path, $clipboard, $overwrite);
 
         return $transferService->filesTransfer();
     }
@@ -302,46 +377,93 @@ class FileManager
      * @param $disk
      * @param $newName
      * @param $oldName
+     * @param string|null $entryType
      *
      * @return array
      */
-    public function rename($disk, $newName, $oldName): array
+    public function rename($disk, $newName, $oldName, ?string $entryType = null): array
     {
         try {
-            $rename = Storage::disk($disk)->move($oldName, $newName);
+            $cleanOld = trim((string) $oldName, '/');
+            $rawNew = trim((string) $newName, '/');
+            if ($cleanOld === '' || $rawNew === '') {
+                return [
+                    'status'  => 'error',
+                    'code'    => 422,
+                    'msg'     => 'invalidPath',
+                    'message' => 'Old path and new name are required.',
+                ];
+            }
+
+            if (str_contains($rawNew, '/')) {
+                $resolvedNew = $rawNew;
+            } else {
+                $oldDir = dirname($cleanOld);
+                $resolvedNew = ($oldDir === '.' || $oldDir === '') ? $rawNew : $oldDir.'/'.$rawNew;
+            }
+
+            $storage = Storage::disk($disk);
+            $isDir = strtolower((string) ($entryType ?? '')) === 'dir' || $storage->directoryExists($cleanOld);
+
+            $rename = $storage->move($cleanOld, $resolvedNew);
             if ($rename) {
                 try {
-                    $pathInfo = pathinfo($newName);
+                    $pathInfo = pathinfo($resolvedNew);
                     FileSystem::where('disk', $disk)
-                        ->where('path', $oldName)
+                        ->where('path', $cleanOld)
                         ->update([
-                            'path'      => $newName,
-                            'basename'  => $pathInfo['basename'] ?? basename($newName),
+                            'path'      => $resolvedNew,
+                            'basename'  => $pathInfo['basename'] ?? basename($resolvedNew),
                             'dirname'   => ($pathInfo['dirname'] ?? '.') === '.' ? '' : $pathInfo['dirname'],
-                            'extension' => $pathInfo['extension'] ?? '',
+                            'extension' => $isDir ? '' : ($pathInfo['extension'] ?? ''),
                             'filename'  => $pathInfo['filename'] ?? '',
                         ]);
+
+                    if ($isDir) {
+                        $oldPrefix = $cleanOld.'/';
+                        $children = FileSystem::where('disk', $disk)
+                            ->where('path', 'like', $oldPrefix.'%')
+                            ->get();
+                        foreach ($children as $child) {
+                            $suffix = substr($child->path, strlen($oldPrefix));
+                            $childNewPath = $resolvedNew.'/'.$suffix;
+                            $childInfo = pathinfo($childNewPath);
+                            $child->update([
+                                'path'    => $childNewPath,
+                                'dirname' => ($childInfo['dirname'] ?? '.') === '.' ? '' : $childInfo['dirname'],
+                            ]);
+                        }
+                    }
                 } catch (\Throwable $e) {
                     // ignore DB update error
                 }
                 return [
-                    'status' => 'success',
-                    'msg' => 'renamed',
-                    'code' => 200
-                ];
-            } else {
-                return [
-                    'status' => 'error',
-                    'msg' => 'not Renamed',
-                    'code' => 500
+                    'status'  => 'success',
+                    'code'    => 200,
+                    'msg'     => 'renamed',
+                    'message' => 'renamed',
+                    'data'    => [
+                        'disk'       => $disk,
+                        'entry_type' => $isDir ? 'dir' : 'file',
+                        'old_path'   => $cleanOld,
+                        'new_path'   => $resolvedNew,
+                    ],
                 ];
             }
+
+            return [
+                'status'  => 'error',
+                'msg'     => 'not Renamed',
+                'message' => 'not Renamed',
+                'code'    => 500,
+            ];
         } catch (\Exception $e) {
             Log::error('Message :' . $e->getMessage() . '--line: ' . $e->getLine());
             return [
-                'status' => 'error',
-                'msg' => 'not Renamed',
-                'code' => 500
+                'status'  => 'error',
+                'msg'     => 'not Renamed',
+                'message' => $e->getMessage(),
+                'code'    => 500,
             ];
         }
     }
@@ -435,13 +557,159 @@ class FileManager
      */
     public function url($disk, $path): array
     {
+        $url = $this->resolveFileUrl($disk, $path);
+
         return [
-            'status' => 'success',
-            'msg' => null,
+            'status'  => 'success',
+            'msg'     => null,
+            'data'    => [
+                'disk' => $disk,
+                'path' => trim((string) $path, '/'),
+                'url'  => $url,
+            ],
             'results' => [
-                'url' => $this->resolveFileUrl($disk, $path),
+                'url' => $url,
             ],
         ];
+    }
+
+    /**
+     * Generate temporary signed download URL for an existing file
+     *
+     * @param string      $disk
+     * @param string      $path
+     * @param int|null    $expiresInSeconds
+     *
+     * @return array
+     */
+    public function presignedUrl(string $disk, string $path, ?int $expiresInSeconds = null): array
+    {
+        $cleanPath = trim($path, '/');
+        if ($cleanPath === '' || !Storage::disk($disk)->exists($cleanPath)) {
+            return [
+                'status'      => 'error',
+                'code'        => 'not_found',
+                'message'     => "File `{$cleanPath}` not found.",
+                'http_status' => 404,
+            ];
+        }
+
+        $ttl = max(1, min(604800, $expiresInSeconds ?? 900));
+        $expiresAt = now()->addSeconds($ttl);
+        $url = null;
+        try {
+            $url = Storage::disk($disk)->temporaryUrl($cleanPath, $expiresAt);
+        } catch (\Throwable $e) {
+            $url = $this->resolveFileUrl($disk, $cleanPath);
+        }
+
+        if ($url === null) {
+            return [
+                'status'      => 'error',
+                'code'        => 'storage_error',
+                'message'     => 'Disk does not support presigned or public URL generation.',
+                'http_status' => 422,
+            ];
+        }
+
+        return [
+            'status' => 'success',
+            'msg'    => null,
+            'data'   => [
+                'disk'               => $disk,
+                'path'               => $cleanPath,
+                'url'                => $url,
+                'method'             => 'GET',
+                'expires_in_seconds' => $ttl,
+                'expires_at'         => $expiresAt->timestamp,
+            ],
+        ];
+    }
+
+    /**
+     * Generate temporary signed upload URL (PUT) and headers
+     *
+     * @param string      $disk
+     * @param string|null $path
+     * @param string      $name
+     * @param bool        $overwrite
+     * @param int|null    $expiresInSeconds
+     *
+     * @return array
+     */
+    public function presignedUploadUrl(
+        string $disk,
+        ?string $path,
+        string $name,
+        bool $overwrite = false,
+        ?int $expiresInSeconds = null
+    ): array {
+        $cleanParent = trim((string) ($path ?? ''), '/');
+        $cleanName = basename(trim($name));
+        if ($cleanName === '' || $cleanName === '.' || $cleanName === '..') {
+            return [
+                'status'      => 'error',
+                'code'        => 'invalid_path',
+                'message'     => 'Invalid upload filename.',
+                'http_status' => 422,
+            ];
+        }
+
+        if ($this->configRepository->getSlugifyNames()) {
+            $ext = pathinfo($cleanName, PATHINFO_EXTENSION);
+            $stem = pathinfo($cleanName, PATHINFO_FILENAME);
+            $slug = Str::slug($stem) ?: 'file';
+            $cleanName = $ext !== '' ? $slug.'.'.$ext : $slug;
+        }
+
+        if ($this->configRepository->getAllowFileTypes()) {
+            $ext = strtolower(pathinfo($cleanName, PATHINFO_EXTENSION));
+            if (!in_array($ext, array_map('strtolower', $this->configRepository->getAllowFileTypes()), true)) {
+                return [
+                    'status'      => 'error',
+                    'code'        => 'unsupported_media_type',
+                    'message'     => 'File extension is not allowed.',
+                    'http_status' => 415,
+                ];
+            }
+        }
+
+        $targetPath = $this->newPath($cleanParent, $cleanName);
+        if (!$overwrite && Storage::disk($disk)->exists($targetPath)) {
+            return [
+                'status'      => 'error',
+                'code'        => 'already_exists',
+                'message'     => "File `{$targetPath}` already exists.",
+                'http_status' => 409,
+            ];
+        }
+
+        $ttl = max(1, min(604800, $expiresInSeconds ?? 900));
+        $expiresAt = now()->addSeconds($ttl);
+
+        try {
+            $upload = Storage::disk($disk)->temporaryUploadUrl($targetPath, $expiresAt);
+            return [
+                'status' => 'success',
+                'msg'    => null,
+                'data'   => [
+                    'disk'               => $disk,
+                    'path'               => $targetPath,
+                    'url'                => $upload['url'],
+                    'method'             => 'PUT',
+                    'headers'            => $upload['headers'] ?? [],
+                    'expires_in_seconds' => $ttl,
+                    'expires_at'         => $expiresAt->timestamp,
+                ],
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'status'      => 'error',
+                'code'        => 'storage_error',
+                'message'     => 'Storage disk does not support temporary upload URLs.',
+                'http_status' => 422,
+            ];
+        }
     }
 
     /**
@@ -453,6 +721,15 @@ class FileManager
      */
     public function info($disk, $path = null, $paths = null): array
     {
+        if (!$disk || !$this->checkDisk($disk)) {
+            return [
+                'status'      => 'error',
+                'code'        => 'invalid_disk',
+                'message'     => 'Disk is not configured.',
+                'http_status' => 422,
+            ];
+        }
+
         $targetPaths = [];
         if (is_array($paths)) {
             $targetPaths = $paths;
@@ -463,21 +740,38 @@ class FileManager
         }
 
         $filesList = [];
+        $storage = Storage::disk($disk);
         foreach ($targetPaths as $itemPath) {
+            $itemPath = trim((string) $itemPath, '/');
+            if ($itemPath === '') {
+                continue;
+            }
             $info = $this->GetInfo($disk, $itemPath);
-            if (!$info && Storage::disk($disk)->exists($itemPath)) {
+            if (!$info) {
                 try {
-                    $props = $this->fileProperties($disk, $itemPath);
-                    $props['disk'] = $disk;
-                    $saved = $this->SaveToDB($props);
-                    $info = $saved ?: $props;
+                    if ($storage->exists($itemPath)) {
+                        $props = $this->fileProperties($disk, $itemPath);
+                        $props['disk'] = $disk;
+                        $saved = $this->SaveToDB($props);
+                        $info = $saved ?: $props;
+                    } elseif ($storage->directoryExists($itemPath)) {
+                        $props = $this->directoryProperties($disk, $itemPath);
+                        $props['disk'] = $disk;
+                        $info = $props;
+                    }
                 } catch (\Throwable $e) {
                     $info = null;
                 }
             }
             if ($info) {
                 $itemData = is_array($info) ? $info : $info->toArray();
-                $itemData['url'] = $itemData['url'] ?? $this->resolveFileUrl($disk, $itemPath);
+                $entryType = $itemData['entry_type'] ?? $itemData['type'] ?? 'file';
+                $itemData['disk'] = $itemData['disk'] ?? $disk;
+                $itemData['type'] = $entryType;
+                $itemData['entry_type'] = $entryType;
+                $itemData['basename'] = $itemData['basename'] ?? basename($itemPath);
+                $itemData['name'] = $itemData['name'] ?? $itemData['basename'];
+                $itemData['url'] = $itemData['url'] ?? ($entryType === 'file' ? $this->resolveFileUrl($disk, $itemPath) : null);
                 $filesList[] = $itemData;
             }
         }
@@ -485,11 +779,12 @@ class FileManager
         $firstInfo = $filesList[0] ?? false;
 
         return [
-            'status' => 'success',
-            'msg' => null,
-            'result' => [
+            'status'  => 'success',
+            'msg'     => null,
+            'data'    => is_array($paths) ? ['files' => $filesList] : ($firstInfo ?: null),
+            'result'  => [
                 'status' => 'success',
-                'info' => $firstInfo,
+                'info'   => $firstInfo,
             ],
             'results' => [
                 'files' => $filesList,
@@ -508,12 +803,14 @@ class FileManager
      */
     public function createDirectory($disk, $path, $name)
     {
-        $directoryName = $this->newPath($path, $name);
+        $cleanParent = trim((string) ($path ?? ''), '/');
+        $directoryName = $this->newPath($cleanParent, $name);
 
-        if (Storage::disk($disk)->exists($directoryName)) {
+        if (Storage::disk($disk)->directoryExists($directoryName) || Storage::disk($disk)->exists($directoryName)) {
             return [
                 'status' => 'warning',
-                'msg' => 'dirExist',
+                'code'   => 'already_exists',
+                'msg'    => 'dirExist',
             ];
         }
 
@@ -525,25 +822,46 @@ class FileManager
 
         // add directory properties for the tree module
         $tree = $directoryProperties;
-        $tree['props'] = ['hasSubdirectories' => false];
+        $tree['props'] = [
+            'hasSubdirectories'  => false,
+            'has_subdirectories' => false,
+        ];
+
+        $payload = [
+            'disk'      => $disk,
+            'path'      => $cleanParent,
+            'directory' => $directoryProperties,
+            'tree'      => [$tree],
+        ];
 
         return [
-            'status' => 'success',
-            'msg' => 'dirCreated',
-            'results' => [
-                'directory' => $directoryProperties,
-                'tree' => [$tree],
-            ],
-
+            'status'  => 'success',
+            'code'    => 'directory_created',
+            'msg'     => 'dirCreated',
+            'data'    => $payload,
+            'results' => $payload,
         ];
     }
     public function directoryExists($disk, $directoryName)
     {
-        if (Storage::disk($disk)->exists($directoryName)) {
-            return true;
-        } else {
-            return false;
-        }
+        $cleanDir = trim((string) ($directoryName ?? ''), '/');
+        $exists = $cleanDir === ''
+            ? true
+            : (Storage::disk($disk)->directoryExists($cleanDir) || Storage::disk($disk)->exists($cleanDir));
+
+        return [
+            'status'  => 'success',
+            'msg'     => null,
+            'exists'  => $exists,
+            'data'    => [
+                'disk'   => $disk,
+                'path'   => $cleanDir,
+                'exists' => $exists,
+            ],
+            'results' => [
+                'exists' => $exists,
+            ],
+        ];
     }
     /**
      * Create new file
@@ -551,28 +869,39 @@ class FileManager
      * @param $disk
      * @param $path
      * @param $name
+     * @param string|null $content
      *
      * @return array
      */
-    public function createFile($disk, $path, $name): array
+    public function createFile($disk, $path, $name, ?string $content = ''): array
     {
-        $path = $this->newPath($path, $name);
+        $cleanParent = trim((string) ($path ?? ''), '/');
+        $filePath = $this->newPath($cleanParent, $name);
 
-        if (Storage::disk($disk)->exists($path)) {
+        if (Storage::disk($disk)->exists($filePath)) {
             return [
                 'status' => 'warning',
-                'msg' => 'fileExist',
+                'code'   => 'already_exists',
+                'msg'    => 'fileExist',
             ];
         }
 
-        Storage::disk($disk)->put($path, '');
-        $fileProperties = $this->fileProperties($disk, $path);
+        Storage::disk($disk)->put($filePath, (string) ($content ?? ''));
+        $fileProperties = $this->fileProperties($disk, $filePath);
         $fileProperties['disk'] = $disk;
         $this->SaveToDB($fileProperties);
 
+        $payload = [
+            'disk' => $disk,
+            'path' => $filePath,
+            'file' => $fileProperties,
+        ];
+
         return [
-            'status' => 'success',
-            'msg' => 'fileCreated',
+            'status'  => 'success',
+            'code'    => 'file_created',
+            'msg'     => 'fileCreated',
+            'data'    => $payload,
             'results' => [
                 'file' => $fileProperties,
             ],
@@ -585,29 +914,40 @@ class FileManager
      * @param $disk
      * @param $path
      * @param $file
+     * @param string|null $overrideName
      *
      * @return array
      */
-    public function updateFile($disk, $path, $file): array
+    public function updateFile($disk, $path, $file, ?string $overrideName = null): array
     {
+        $cleanParent = trim((string) ($path ?? ''), '/');
+        $filename = ($overrideName !== null && trim($overrideName) !== '')
+            ? basename(trim($overrideName))
+            : $file->getClientOriginalName();
+
         Storage::disk($disk)->putFileAs(
-            $path,
+            $cleanParent,
             $file,
-            $file->getClientOriginalName()
+            $filename
         );
 
-        $filePath = $this->newPath($path, $file->getClientOriginalName());
+        $filePath = $this->newPath($cleanParent, $filename);
         $fileProperties = $this->fileProperties($disk, $filePath);
         $fileProperties['disk'] = $disk;
         $this->SaveToDB($fileProperties);
 
         return [
-            'status' => 'success',
-            'msg' => 'fileUpdated',
+            'status'  => 'success',
+            'code'    => 'file_updated',
+            'msg'     => 'fileUpdated',
+            'data'    => [
+                'disk' => $disk,
+                'path' => $filePath,
+                'file' => $fileProperties,
+            ],
             'results' => [
                 'file' => $fileProperties,
             ],
-
         ];
     }
 

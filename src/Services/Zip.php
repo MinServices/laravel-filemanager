@@ -41,12 +41,23 @@ class Zip
      */
     public function create(): array
     {
+        $disk = (string) $this->request->input('disk');
+        $basePath = trim((string) ($this->request->input('path') ?? ''), '/');
+        $archiveName = $this->resolvedArchiveName();
+        $archivePath = $basePath !== '' ? $basePath.'/'.$archiveName : $archiveName;
 
         if ($this->createArchive()) {
             return [
                 'status'  => 'success',
+                'code'    => 'zip_created',
                 'msg'     => 'zipped',
                 'message' => null,
+                'data'    => [
+                    'disk'         => $disk,
+                    'path'         => $basePath,
+                    'name'         => $archiveName,
+                    'archive_path' => $archivePath,
+                ],
                 'result'  => [
                     'status'  => 'success',
                     'message' => null,
@@ -56,6 +67,7 @@ class Zip
 
         return [
             'status'  => 'warning',
+            'code'    => 'zip_error',
             'msg'     => 'zipError',
             'message' => 'zipError',
             'result'  => [
@@ -72,11 +84,22 @@ class Zip
      */
     public function extract(): array
     {
-        if ($this->extractArchive()) {
+        $extractedCount = $this->extractArchive();
+        if ($extractedCount !== false) {
+            $disk = (string) $this->request->input('disk');
+            $archivePath = trim((string) $this->request->input('path'), '/');
+
             return [
                 'status'  => 'success',
+                'code'    => 'unzipped',
                 'msg'     => 'unzipped',
                 'message' => null,
+                'data'    => [
+                    'disk'            => $disk,
+                    'path'            => $archivePath,
+                    'folder'          => $this->resolvedExtractRelativeFolder($archivePath),
+                    'extracted_files' => $extractedCount,
+                ],
                 'result'  => [
                     'status'  => 'success',
                     'message' => null,
@@ -86,6 +109,7 @@ class Zip
 
         return [
             'status'  => 'warning',
+            'code'    => 'zip_error',
             'msg'     => 'zipError',
             'message' => 'zipError',
             'result'  => [
@@ -95,10 +119,30 @@ class Zip
         ];
     }
 
-
     protected function prefixer($path): string
     {
         return Storage::disk($this->request->input('disk'))->path($path);
+    }
+
+    protected function resolvedArchiveName(): string
+    {
+        $rawName = basename(trim((string) $this->request->input('name')));
+        if ($rawName === '') {
+            return 'archive.zip';
+        }
+        return str_ends_with(strtolower($rawName), '.zip') ? $rawName : $rawName.'.zip';
+    }
+
+    protected function resolvedExtractRelativeFolder(string $archivePath): string
+    {
+        $parent = dirname($archivePath);
+        $parentPrefix = ($parent === '.' || $parent === '') ? '' : $parent.'/';
+        $folder = trim((string) ($this->request->input('folder') ?? ''), '/\\');
+        if ($folder !== '') {
+            return str_contains($folder, '/') ? $folder : $parentPrefix.$folder;
+        }
+        $stem = pathinfo($archivePath, PATHINFO_FILENAME);
+        return $stem !== '' ? $parentPrefix.$stem : trim($parentPrefix, '/');
     }
 
     /**
@@ -109,7 +153,7 @@ class Zip
     protected function createArchive(): bool
     {
         // elements list
-        $elements = $this->request->input('elements');
+        $elements = $this->request->input('elements') ?? [];
 
         // create or overwrite archive
         if ($this->zip->open(
@@ -118,7 +162,7 @@ class Zip
             ) === true
         ) {
             // files processing
-            if ($elements['files']) {
+            if (!empty($elements['files'])) {
                 foreach ($elements['files'] as $file) {
                     $this->zip->addFile(
                         $this->prefixer($file),
@@ -128,7 +172,7 @@ class Zip
             }
 
             // directories processing
-            if ($elements['directories']) {
+            if (!empty($elements['directories'])) {
                 $this->addDirs($elements['directories']);
             }
 
@@ -147,24 +191,41 @@ class Zip
     /**
      * Archive extract
      *
-     * @return bool
+     * @return int|false
      */
-    protected function extractArchive(): bool
+    protected function extractArchive(): int|false
     {
-        $zipPath = $this->prefixer($this->request->input('path'));
-
-        $rootPath = dirname($zipPath);
-
-        // extract to new folder
-        $folder = $this->request->input('folder');
+        $relArchive = trim((string) $this->request->input('path'), '/');
+        $zipPath = $this->prefixer($relArchive);
+        $targetRelFolder = $this->resolvedExtractRelativeFolder($relArchive);
+        $targetDir = $targetRelFolder !== '' ? $this->prefixer($targetRelFolder) : dirname($zipPath);
 
         if ($this->zip->open($zipPath) === true) {
-            $this->zip->extractTo($folder ? $rootPath.'/'.$folder : $rootPath);
+            $numFiles = $this->zip->numFiles;
+            for ($i = 0; $i < $numFiles; $i++) {
+                $entryName = str_replace('\\', '/', (string) $this->zip->getNameIndex($i));
+                if (
+                    $entryName === '' ||
+                    str_starts_with($entryName, '/') ||
+                    preg_match('/^[a-zA-Z]:/', $entryName) ||
+                    in_array('..', explode('/', $entryName), true)
+                ) {
+                    $this->zip->close();
+                    event(new UnzipFailed($this->request));
+                    return false;
+                }
+            }
+
+            if (!is_dir($targetDir)) {
+                mkdir($targetDir, 0755, true);
+            }
+
+            $this->zip->extractTo($targetDir);
             $this->zip->close();
 
             event(new UnzipCreated($this->request));
 
-            return true;
+            return $numFiles;
         }
 
         event(new UnzipFailed($this->request));
@@ -179,25 +240,29 @@ class Zip
      */
     protected function addDirs(array $directories)
     {
+        $basePrefix = str_replace('\\', '/', rtrim($this->fullPath($this->request->input('path')), '/\\')).'/';
+
         foreach ($directories as $directory) {
+            $dirFullPath = $this->prefixer($directory);
+            if (!is_dir($dirFullPath)) {
+                continue;
+            }
 
             // Create recursive directory iterator
             $files = new RecursiveIteratorIterator(
-                new RecursiveDirectoryIterator($this->prefixer($directory)),
+                new RecursiveDirectoryIterator($dirFullPath),
                 RecursiveIteratorIterator::LEAVES_ONLY
             );
 
-            foreach ($files as $name => $file) {
-                // Get real and relative path for current item
-                $filePath = $file->getRealPath();
-                $relativePath = substr(
-                    $filePath,
-                    strlen($this->fullPath($this->request->input('path')))
-                );
+            foreach ($files as $file) {
+                $filePath = str_replace('\\', '/', (string) $file->getRealPath());
+                $relativePath = str_starts_with($filePath, $basePrefix)
+                    ? substr($filePath, strlen($basePrefix))
+                    : ltrim(str_replace('\\', '/', $directory).'/'.$file->getFilename(), '/');
 
                 if (!$file->isDir()) {
                     // Add current file to archive
-                    $this->zip->addFile($filePath, $relativePath);
+                    $this->zip->addFile($file->getRealPath(), $relativePath);
                 } else {
                     // add empty folders
                     if (!glob($filePath.'/*')) {
@@ -216,7 +281,7 @@ class Zip
     protected function createName(): string
     {
         return $this->fullPath($this->request->input('path'))
-            .$this->request->input('name');
+            .$this->resolvedArchiveName();
     }
 
     /**
@@ -228,6 +293,6 @@ class Zip
      */
     protected function fullPath($path): string
     {
-        return $path ? $this->prefixer($path).'/' : $this->prefixer('');
+        return $path ? rtrim($this->prefixer($path), '/\\').'/' : rtrim($this->prefixer(''), '/\\').'/';
     }
 }

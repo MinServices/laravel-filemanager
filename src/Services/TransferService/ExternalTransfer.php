@@ -9,8 +9,6 @@ use League\Flysystem\MountManager;
 
 class ExternalTransfer extends Transfer
 {
-    use PathTrait;
-
     /**
      * @var MountManager
      */
@@ -22,10 +20,11 @@ class ExternalTransfer extends Transfer
      * @param $disk
      * @param $path
      * @param $clipboard
+     * @param bool $overwrite
      */
-    public function __construct($disk, $path, $clipboard)
+    public function __construct($disk, $path, $clipboard, bool $overwrite = true)
     {
-        parent::__construct($disk, $path, $clipboard);
+        parent::__construct($disk, $path, $clipboard, $overwrite);
 
         $this->manager = new MountManager([
             'from' => Storage::drive($clipboard['disk'])->getDriver(),
@@ -42,7 +41,7 @@ class ExternalTransfer extends Transfer
     protected function copy()
     {
         // files
-        foreach ($this->clipboard['files'] as $file) {
+        foreach (($this->clipboard['files'] ?? []) as $file) {
             $this->copyToDisk(
                 $file,
                 $this->renamePath($file, $this->path)
@@ -50,7 +49,7 @@ class ExternalTransfer extends Transfer
         }
 
         // directories
-        foreach ($this->clipboard['directories'] as $directory) {
+        foreach (($this->clipboard['directories'] ?? []) as $directory) {
             $this->copyDirectoryToDisk($directory);
         }
     }
@@ -64,7 +63,7 @@ class ExternalTransfer extends Transfer
     protected function cut()
     {
         // files
-        foreach ($this->clipboard['files'] as $file) {
+        foreach (($this->clipboard['files'] ?? []) as $file) {
             $this->moveToDisk(
                 $file,
                 $this->renamePath($file, $this->path)
@@ -72,7 +71,7 @@ class ExternalTransfer extends Transfer
         }
 
         // directories
-        foreach ($this->clipboard['directories'] as $directory) {
+        foreach (($this->clipboard['directories'] ?? []) as $directory) {
             $this->copyDirectoryToDisk($directory);
 
             // remove directory

@@ -96,8 +96,10 @@ trait ContentTrait
         $directories = $this->directoriesWithProperties($disk, $path);
 
         foreach ($directories as $index => $dir) {
+            $hasSub = (bool) Storage::disk($disk)->directories($dir['path']);
             $directories[$index]['props'] = [
-                'hasSubdirectories' => (bool) Storage::disk($disk)->directories($dir['path']),
+                'hasSubdirectories'  => $hasSub,
+                'has_subdirectories' => $hasSub,
             ];
         }
 
@@ -118,6 +120,7 @@ trait ContentTrait
 
         $properties = [
             'type'       => 'file',
+            'entry_type' => 'file',
             'path'       => $path,
             'basename'   => $pathInfo['basename'],
             'dirname'    => $pathInfo['dirname'] === '.' ? '' : $pathInfo['dirname'],
@@ -157,6 +160,7 @@ trait ContentTrait
 
         $properties = [
             'type'       => 'dir',
+            'entry_type' => 'dir',
             'path'       => $path,
             'basename'   => $pathInfo['basename'],
             'dirname'    => $pathInfo['dirname'] === '.' ? '' : $pathInfo['dirname'],
@@ -190,6 +194,7 @@ trait ContentTrait
 
             return [
                 'type'       => $item['type'],
+                'entry_type' => 'dir',
                 'path'       => $item['path'],
                 'basename'   => $pathInfo['basename'],
                 'dirname'    => $pathInfo['dirname'] === '.' ? '' : $pathInfo['dirname'],
@@ -224,6 +229,7 @@ trait ContentTrait
 
             return [
                 'type'       => $item['type'],
+                'entry_type' => 'file',
                 'path'       => $item['path'],
                 'basename'   => $pathInfo['basename'],
                 'dirname'    => $pathInfo['dirname'] === '.' ? '' : $pathInfo['dirname'],

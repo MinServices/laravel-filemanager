@@ -58,6 +58,12 @@ Route::group([
     Route::get('url', [FileManagerController::class, 'url'])
         ->name('fm.url');
 
+    Route::match(['get', 'post'], 'presigned-url', [FileManagerController::class, 'presignedUrl'])
+        ->name('fm.presigned-url');
+
+    Route::post('presigned-upload-url', [FileManagerController::class, 'presignedUploadUrl'])
+        ->name('fm.presigned-upload-url');
+
     Route::match(['get', 'post'], 'info', [FileManagerController::class, 'info'])
         ->name('fm.info');
 
@@ -76,7 +82,10 @@ Route::group([
     Route::post('create-directory', [FileManagerController::class, 'createDirectory'])
         ->name('fm.create-directory');
 
-    Route::post('directoryExists', [FileManagerController::class, 'directoryExists'])
+    Route::match(['get', 'post'], 'directory-exists', [FileManagerController::class, 'directoryExists'])
+        ->name('fm.directory-exists');
+
+    Route::match(['get', 'post'], 'directoryExists', [FileManagerController::class, 'directoryExists'])
         ->name('fm.directoryExists');
 
     Route::post('create-file', [FileManagerController::class, 'createFile'])

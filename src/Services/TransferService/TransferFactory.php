@@ -11,12 +11,12 @@ class TransferFactory
      *
      * @return ExternalTransfer|LocalTransfer
      */
-    public static function build($disk, $path, $clipboard)
+    public static function build($disk, $path, $clipboard, bool $overwrite = true)
     {
         if ($disk !== $clipboard['disk']) {
-            return new ExternalTransfer($disk, $path, $clipboard);
+            return new ExternalTransfer($disk, $path, $clipboard, $overwrite);
         }
 
-        return new LocalTransfer($disk, $path, $clipboard);
+        return new LocalTransfer($disk, $path, $clipboard, $overwrite);
     }
 }

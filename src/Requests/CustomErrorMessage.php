@@ -19,6 +19,8 @@ trait CustomErrorMessage
             : 'The given data was invalid.';
 
         throw new HttpResponseException(response()->json([
+            'status'  => 'error',
+            'code'    => 'validation_failed',
             'errors'  => $validator->errors(),
             'message' => $message,
         ], 422));

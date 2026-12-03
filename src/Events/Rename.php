@@ -34,9 +34,9 @@ class Rename
     public function __construct(Request $request)
     {
         $this->disk = $request->input('disk');
-        $this->newName = $request->input('newName');
-        $this->oldName = $request->input('oldName');
-        $this->type = $request->input('type');
+        $this->oldName = $request->input('old_path') ?? $request->input('oldName');
+        $this->newName = $request->input('new_name') ?? $request->input('new_path') ?? $request->input('newName');
+        $this->type = $request->input('type') ?? $request->input('entry_type');
     }
 
     /**

@@ -2,23 +2,21 @@
 
 namespace Min\FileManager\Services\TransferService;
 
-use Min\FileManager\Traits\PathTrait;
-use Storage;
+use Illuminate\Support\Facades\Storage;
 
 class LocalTransfer extends Transfer
 {
-    use PathTrait;
-
     /**
      * LocalTransfer constructor.
      *
      * @param $disk
      * @param $path
      * @param $clipboard
+     * @param bool $overwrite
      */
-    public function __construct($disk, $path, $clipboard)
+    public function __construct($disk, $path, $clipboard, bool $overwrite = true)
     {
-        parent::__construct($disk, $path, $clipboard);
+        parent::__construct($disk, $path, $clipboard, $overwrite);
     }
 
     /**
@@ -27,7 +25,7 @@ class LocalTransfer extends Transfer
     protected function copy()
     {
         // files
-        foreach ($this->clipboard['files'] as $file) {
+        foreach (($this->clipboard['files'] ?? []) as $file) {
             Storage::disk($this->disk)->copy(
                 $file,
                 $this->renamePath($file, $this->path)
@@ -35,7 +33,7 @@ class LocalTransfer extends Transfer
         }
 
         // directories
-        foreach ($this->clipboard['directories'] as $directory) {
+        foreach (($this->clipboard['directories'] ?? []) as $directory) {
             $this->copyDirectory($directory);
         }
     }
@@ -46,7 +44,7 @@ class LocalTransfer extends Transfer
     protected function cut()
     {
         // files
-        foreach ($this->clipboard['files'] as $file) {
+        foreach (($this->clipboard['files'] ?? []) as $file) {
             Storage::disk($this->disk)->move(
                 $file,
                 $this->renamePath($file, $this->path)
@@ -54,7 +52,7 @@ class LocalTransfer extends Transfer
         }
 
         // directories
-        foreach ($this->clipboard['directories'] as $directory) {
+        foreach (($this->clipboard['directories'] ?? []) as $directory) {
             Storage::disk($this->disk)->move(
                 $directory,
                 $this->renamePath($directory, $this->path)

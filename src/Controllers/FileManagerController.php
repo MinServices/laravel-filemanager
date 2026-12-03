@@ -111,12 +111,19 @@ class FileManagerController extends Controller
      */
     public function selectDisk(RequestValidator $request): JsonResponse
     {
-        event(new DiskSelected($request->input('disk')));
+        $disk = (string) $request->input('disk');
+        event(new DiskSelected($disk));
 
         return response()->json([
+            'status' => 'success',
+            'code'   => 'disk_selected',
+            'msg'    => 'diskSelected',
+            'data'   => [
+                'disk' => $disk,
+            ],
             'result' => [
                 'status' => 'success',
-                'msg' => 'diskSelected',
+                'msg'    => 'diskSelected',
             ],
         ]);
     }
@@ -173,13 +180,17 @@ class FileManagerController extends Controller
     {
         event(new Paste($request));
 
-        return response()->json(
-            $this->fm->paste(
-                $request->input('disk'),
-                $request->input('path'),
-                $request->input('clipboard')
-            )
+        $overwrite = $request->has('overwrite') ? $request->boolean('overwrite') : true;
+        $pasteResponse = $this->fm->paste(
+            $request->input('disk'),
+            $request->input('path'),
+            $request->input('clipboard'),
+            $overwrite
         );
+        $statusCode = $pasteResponse['http_status'] ?? 200;
+        unset($pasteResponse['http_status']);
+
+        return response()->json($pasteResponse, $statusCode);
     }
 
     /**
@@ -192,14 +203,19 @@ class FileManagerController extends Controller
     public function rename(RequestValidator $request): JsonResponse
     {
         event(new Rename($request));
+        $newName = $request->input('new_name') ?? $request->input('new_path') ?? $request->input('newName');
+        $oldName = $request->input('old_path') ?? $request->input('oldName');
+        $entryType = $request->input('type') ?? $request->input('entry_type');
+
         $dataRes = $this->fm->rename(
             $request->input('disk'),
-            $request->input('newName'),
-            $request->input('oldName')
+            $newName,
+            $oldName,
+            $entryType
         );
         return response()->json(
             $dataRes,
-            $dataRes['code']
+            $dataRes['code'] ?? 200
         );
     }
 
@@ -267,6 +283,56 @@ class FileManagerController extends Controller
             )
         );
     }
+
+    /**
+     * Generate temporary signed download URL
+     *
+     * @param  RequestValidator  $request
+     *
+     * @return JsonResponse
+     */
+    public function presignedUrl(RequestValidator $request): JsonResponse
+    {
+        $targetPath = (string) ($request->input('path') ?? $request->input('key') ?? '');
+        $expiresIn = $request->has('expires_in_seconds')
+            ? (int) $request->input('expires_in_seconds')
+            : null;
+        $res = $this->fm->presignedUrl(
+            (string) $request->input('disk'),
+            $targetPath,
+            $expiresIn
+        );
+        $statusCode = $res['http_status'] ?? 200;
+        unset($res['http_status']);
+
+        return response()->json($res, $statusCode);
+    }
+
+    /**
+     * Generate temporary signed upload URL (PUT)
+     *
+     * @param  RequestValidator  $request
+     *
+     * @return JsonResponse
+     */
+    public function presignedUploadUrl(RequestValidator $request): JsonResponse
+    {
+        $expiresIn = $request->has('expires_in_seconds')
+            ? (int) $request->input('expires_in_seconds')
+            : null;
+        $res = $this->fm->presignedUploadUrl(
+            (string) $request->input('disk'),
+            $request->input('path'),
+            (string) $request->input('name'),
+            $request->boolean('overwrite'),
+            $expiresIn
+        );
+        $statusCode = $res['http_status'] ?? 200;
+        unset($res['http_status']);
+
+        return response()->json($res, $statusCode);
+    }
+
     /**
      * information
      * @param Request $request
@@ -274,13 +340,15 @@ class FileManagerController extends Controller
      */
     public function info(Request $request): JsonResponse
     {
-        return response()->json(
-            $this->fm->info(
-                $request->input('disk'),
-                $request->input('path'),
-                $request->input('paths')
-            )
+        $res = $this->fm->info(
+            $request->input('disk'),
+            $request->input('path'),
+            $request->input('paths')
         );
+        $statusCode = $res['http_status'] ?? 200;
+        unset($res['http_status']);
+
+        return response()->json($res, $statusCode);
     }
     /**
      * Get share Url from nextcloud
@@ -419,7 +487,8 @@ class FileManagerController extends Controller
         $createFileResponse = $this->fm->createFile(
             $request->input('disk'),
             $request->input('path'),
-            $request->input('name')
+            $request->input('name'),
+            $request->input('content', '')
         );
 
         if ($createFileResponse['status'] === 'success') {
@@ -444,7 +513,8 @@ class FileManagerController extends Controller
             $this->fm->updateFile(
                 $request->input('disk'),
                 $request->input('path'),
-                $request->file('file')
+                $request->file('file'),
+                $request->input('name')
             )
         );
     }

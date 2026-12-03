@@ -17,22 +17,27 @@ class FileManagerACL
      * Check method names
      */
     const CHECKERS = [
-        'fm.tree'             => 'checkContent',
-        'fm.content'          => 'checkContent',
-        'fm.preview'          => 'checkContent',
-        'fm.thumbnails'       => 'checkContent',
-        'fm.url'              => 'checkContent',
-        'fm.stream-file'      => 'checkContent',
-        'fm.download'         => 'checkDownload',
-        'fm.create-file'      => 'checkCreate',
-        'fm.create-directory' => 'checkCreate',
-        'fm.update-file'      => 'checkUpdate',
-        'fm.upload'           => 'checkUpload',
-        'fm.delete'           => 'checkDelete',
-        'fm.paste'            => 'checkPaste',
-        'fm.rename'           => 'checkRename',
-        'fm.zip'              => 'checkZip',
-        'fm.unzip'            => 'checkUnzip',
+        'fm.tree'                 => 'checkContent',
+        'fm.content'              => 'checkContent',
+        'fm.preview'              => 'checkContent',
+        'fm.thumbnails'           => 'checkContent',
+        'fm.url'                  => 'checkContent',
+        'fm.presigned-url'        => 'checkContent',
+        'fm.info'                 => 'checkContent',
+        'fm.directory-exists'     => 'checkContent',
+        'fm.directoryExists'      => 'checkContent',
+        'fm.stream-file'          => 'checkContent',
+        'fm.download'             => 'checkDownload',
+        'fm.create-file'          => 'checkCreate',
+        'fm.create-directory'     => 'checkCreate',
+        'fm.presigned-upload-url' => 'checkCreate',
+        'fm.update-file'          => 'checkUpdate',
+        'fm.upload'               => 'checkUpload',
+        'fm.delete'               => 'checkDelete',
+        'fm.paste'                => 'checkPaste',
+        'fm.rename'               => 'checkRename',
+        'fm.zip'                  => 'checkZip',
+        'fm.unzip'                => 'checkUnzip',
     ];
 
     /**
@@ -64,7 +69,13 @@ class FileManagerACL
     public function __construct(Request $request, ACL $acl)
     {
         $this->disk = $request->has('disk') ? $request->input('disk') : null;
-        $this->path = $request->has('path') ? $request->input('path') : '/';
+        if ($request->has('path')) {
+            $this->path = $request->input('path');
+        } elseif ($request->has('key')) {
+            $this->path = $request->input('key');
+        } else {
+            $this->path = '/';
+        }
 
         $this->acl = $acl;
 
@@ -106,11 +117,15 @@ class FileManagerACL
     protected function errorMessage()
     {
         return response()->json([
-            'result' => [
+            'status'  => 'error',
+            'code'    => 'forbidden',
+            'message' => 'This action is unauthorized.',
+            'msg'     => 'aclError',
+            'result'  => [
                 'status'  => 'error',
                 'message' => 'aclError',
             ],
-        ]);
+        ], 403);
     }
 
     /**
@@ -120,6 +135,19 @@ class FileManagerACL
      */
     protected function checkContent()
     {
+        // Multi-path info check
+        if ($this->request->route()?->getName() === 'fm.info' && is_array($this->request->input('paths'))) {
+            $paths = $this->request->input('paths') ?? [];
+            foreach ($paths as $itemPath) {
+                if ($this->acl->getAccessLevel($this->disk, (string) $itemPath) === 0) {
+                    return false;
+                }
+            }
+            if (!empty($paths)) {
+                return true;
+            }
+        }
+
         // need r access
         return ! ($this->acl->getAccessLevel($this->disk, $this->path) === 0);
     }
@@ -145,12 +173,12 @@ class FileManagerACL
      */
     protected function checkCreate()
     {
-        $name = $this->request->input('name');
+        $name = (string) ($this->request->input('name') ?? '');
         $pathToWrite = $this->request->input('path')
-            ? $this->request->input('path').'/' : '';
+            ? trim((string) $this->request->input('path'), '/').'/' : '';
 
         // need r/w access
-        return ! ($this->acl->getAccessLevel($this->disk, $pathToWrite.$name) !== 2);
+        return $this->acl->getAccessLevel($this->disk, $pathToWrite.ltrim($name, '/')) === 2;
     }
 
     /**
@@ -161,12 +189,16 @@ class FileManagerACL
     protected function checkUpdate()
     {
         $pathToWrite = $this->request->input('path')
-            ? $this->request->input('path').'/' : '';
+            ? trim((string) $this->request->input('path'), '/').'/' : '';
 
-        $name = $this->request->file('file')->getClientOriginalName();
+        $file = $this->request->file('file');
+        $name = $this->request->input('name') ?? ($file ? $file->getClientOriginalName() : '');
+        if ($name === '') {
+            return false;
+        }
 
         // need r/w access
-        return ! ($this->acl->getAccessLevel($this->disk, $pathToWrite.$name) !== 2);
+        return $this->acl->getAccessLevel($this->disk, $pathToWrite.ltrim((string) $name, '/')) === 2;
     }
 
     /**
@@ -177,10 +209,17 @@ class FileManagerACL
     protected function checkUpload()
     {
         $pathToWrite = $this->request->input('path')
-            ? $this->request->input('path').'/' : '';
+            ? trim((string) $this->request->input('path'), '/').'/' : '';
+
+        $files = $this->request->file('files') ?? $this->request->file('file') ?? [];
+        $files = is_array($files) ? $files : [$files];
+
+        if (empty($files)) {
+            return $this->acl->getAccessLevel($this->disk, $pathToWrite ?: '/') === 2;
+        }
 
         // filter
-        $firstFall = Arr::first($this->request->file('files'),
+        $firstFall = Arr::first($files,
             function ($value) use ($pathToWrite) {
                 // need r/w access
                 return $this->acl->getAccessLevel(
@@ -204,10 +243,15 @@ class FileManagerACL
      */
     protected function checkDelete()
     {
-        $firstFall = Arr::first($this->request->input('items'),
+        $items = $this->request->input('items') ?? [];
+        if (!is_array($items) || empty($items)) {
+            return false;
+        }
+
+        $firstFall = Arr::first($items,
             function ($value) {
                 // need r/w access
-                return $this->acl->getAccessLevel($this->disk, $value['path']) !== 2;
+                return $this->acl->getAccessLevel($this->disk, $value['path'] ?? '') !== 2;
             }, null);
 
         if ($firstFall) {
@@ -225,18 +269,22 @@ class FileManagerACL
     protected function checkPaste()
     {
         // get clipboard data
-        $clipboard = $this->request->input('clipboard');
+        $clipboard = $this->request->input('clipboard') ?? [];
+        if (!is_array($clipboard) || empty($clipboard['disk'])) {
+            return false;
+        }
 
         // copy - r, cut - rw
-        $getLevel = $clipboard['type'] === 'copy' ? 1 : 2;
+        $op = $clipboard['type'] ?? $clipboard['operation'] ?? 'copy';
+        $getLevel = $op === 'copy' ? 1 : 2;
 
         // can user copy or cut selected files and folders
-        $checkDirs = Arr::first($clipboard['directories'],
+        $checkDirs = Arr::first($clipboard['directories'] ?? [],
             function ($value) use ($clipboard, $getLevel) {
                 return $this->acl->getAccessLevel($clipboard['disk'], $value) < $getLevel;
             }, null);
 
-        $checkFiles = Arr::first($clipboard['files'],
+        $checkFiles = Arr::first($clipboard['files'] ?? [],
             function ($value) use ($clipboard, $getLevel) {
                 return $this->acl->getAccessLevel($clipboard['disk'], $value) < $getLevel;
             }, null);
@@ -254,11 +302,25 @@ class FileManagerACL
      */
     protected function checkRename()
     {
-        // old path
-        $oldPath = $this->request->input('oldName');
+        $oldPath = (string) ($this->request->input('old_path')
+            ?? $this->request->input('oldName')
+            ?? '');
 
-        // new path
-        $newPath = $this->request->input('newName');
+        $rawNew = (string) ($this->request->input('new_name')
+            ?? $this->request->input('new_path')
+            ?? $this->request->input('newName')
+            ?? '');
+
+        if ($oldPath === '' || $rawNew === '') {
+            return false;
+        }
+
+        if (str_contains($rawNew, '/')) {
+            $newPath = $rawNew;
+        } else {
+            $dir = dirname($oldPath);
+            $newPath = ($dir === '.' || $dir === '') ? $rawNew : $dir.'/'.$rawNew;
+        }
 
         // need r/w access
         return ! ($this->acl->getAccessLevel($this->disk, $oldPath) !== 2
@@ -287,17 +349,17 @@ class FileManagerACL
         }
 
         // data to zip
-        $elements = $this->request->input('elements');
+        $elements = $this->request->input('elements') ?? [];
 
         // can user read selected files and folders?
-        $checkDirs = Arr::first($elements['directories'],
+        $checkDirs = Arr::first($elements['directories'] ?? [],
             function ($value) {
                 // need r access
                 return $this->acl->getAccessLevel($this->disk, $value) === 0;
             }, null);
 
 
-        $checkFiles = Arr::first($elements['files'],
+        $checkFiles = Arr::first($elements['files'] ?? [],
             function ($value) {
                 // need r access
                 return $this->acl->getAccessLevel($this->disk, $value) === 0;
@@ -313,13 +375,14 @@ class FileManagerACL
      */
     protected function checkUnzip()
     {
-        if ($this->request->input('folder')) {
-            $dirname = dirname($this->path) === '.' ? ''
-                : dirname($this->path).'/';
-            $pathToWrite = $dirname.$this->request->input('folder');
+        $dirname = dirname((string) $this->path) === '.' ? '' : dirname((string) $this->path).'/';
+        $folder = trim((string) ($this->request->input('folder') ?? ''), '/');
+
+        if ($folder !== '') {
+            $pathToWrite = str_contains($folder, '/') ? $folder : $dirname.$folder;
         } else {
-            $pathToWrite = dirname($this->path) === '.' ? '/'
-                : dirname($this->path);
+            $stem = pathinfo((string) $this->path, PATHINFO_FILENAME);
+            $pathToWrite = $stem !== '' ? $dirname.$stem : ($dirname ?: '/');
         }
 
         return ! ($this->acl->getAccessLevel($this->disk, $pathToWrite) !== 2
